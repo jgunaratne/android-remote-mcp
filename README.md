@@ -2,12 +2,25 @@
 
 A zero-dependency Node.js web app for viewing and controlling an Android phone over ADB, with a shadcn/ui-styled interface, live binary WebSocket video streaming, direct keyboard/paste input, and dual-model Gemini AI control.
 
-## Features
+## Project Structure
 
-- **Live video stream (~30 FPS):** Streams H.264 via `adb exec-out screenrecord` → `ffmpeg` JPEG over binary WebSockets (`/api/stream-ws`) with `<canvas>` (`createImageBitmap`) rendering and Snapshot fallback.
-- **Full interactive control:** Click to tap, drag to swipe, scroll wheel to scroll, hardware buttons (Back, Home, Recents, Power, Volume), app launcher, PNG screenshot export, and direct keyboard typing + clipboard paste.
-- **Dual-model Gemini AI chat:** Fast model executes taps, swipes, typing, and app launches (`Hybrid`, `Fast`, and `Think` modes) while the thinking model handles multi-step planning and visual analysis.
-- **Zero npm dependencies:** Runs on Node.js 20+ using built-in modules, `adb`, and `ffmpeg`.
+```text
+├── package.json
+├── src/
+│   ├── server.mjs        # HTTP + WebSocket entrypoint and route wiring
+│   ├── config.mjs        # Env configuration, validation patterns, API key loader
+│   ├── adb.mjs           # ADB device discovery, input actions, screencap, UI tree
+│   ├── stream.mjs        # H.264 -> ffmpeg MJPEG broadcaster + WebSocket binary framing
+│   ├── gemini.mjs        # Gemini API client, tool declarations, thinker planner
+│   └── chat.mjs          # SSE agent loop, session history sanitization, image trimming
+├── public/
+│   ├── index.html        # Full-viewport UI shell
+│   ├── styles.css        # shadcn/ui Zinc dark/light design tokens & components
+│   ├── markdown.js       # XSS-safe Markdown-to-HTML renderer
+│   └── app.js            # Frontend controller (auth, WS/canvas stream, touch/keys, chat)
+└── test/
+    └── core.test.mjs     # Unit tests (node:test)
+```
 
 ## Requirements
 
@@ -20,16 +33,14 @@ A zero-dependency Node.js web app for viewing and controlling an Android phone o
 
 ```bash
 export GEMINI_API_KEY="your-api-key"
-# Optional overrides:
-# export HOST=127.0.0.1
-# export PORT=8787
-# export FAST_MODEL=gemini-flash-latest
-# export THINK_MODEL=gemini-pro-latest
-
-node server.mjs
+npm start
 ```
 
-Open `http://127.0.0.1:8787` in your browser.
+Run checks and tests:
+
+```bash
+npm run check && npm test
+```
 
 ## Environment Variables
 
@@ -40,3 +51,6 @@ Open `http://127.0.0.1:8787` in your browser.
 | `GEMINI_API_KEY` | *(from env or `.env`)* | Gemini API key for AI chat control |
 | `FAST_MODEL` | `gemini-flash-latest` | Fast action-execution model |
 | `THINK_MODEL` | `gemini-pro-latest` | Deep thinking / planning model |
+| `STREAM_MAX_WIDTH` | `640` | Max live stream width in pixels |
+| `STREAM_BITRATE` | `6000000` | H.264 `screenrecord` bitrate (bps) |
+| `STREAM_JPEG_QUALITY` | `3` | `ffmpeg` MJPEG quality (`2` best – `31` lowest) |

@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Android Remote</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-group">
+      <div class="brand">
+        <span class="brand-mark">
+          <svg class="icon" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg>
+        </span>
+        <span>Android Remote</span>
+      </div>
+      <span class="badge offline" id="statusBadge"><span class="dot"></span><span id="statusText">Locked</span></span>
+      <select class="select" id="deviceSelect"></select>
+      <button class="btn btn-outline btn-icon" id="refreshDevicesBtn" title="Refresh ADB devices">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+      </button>
+      <span class="status-line" id="statusLine"></span>
+    </div>
+
+    <div class="topbar-group">
+      <div class="tabs-list" role="tablist">
+        <button class="tabs-trigger active" id="modeLiveBtn" role="tab">Live</button>
+        <button class="tabs-trigger" id="modeSnapBtn" role="tab">Snapshot</button>
+      </div>
+      <div class="separator"></div>
+      <button class="btn btn-outline btn-icon" data-key="KEYCODE_VOLUME_DOWN" title="Volume Down">
+        <svg class="icon" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+      </button>
+      <button class="btn btn-outline btn-icon" data-key="KEYCODE_VOLUME_UP" title="Volume Up">
+        <svg class="icon" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+      </button>
+      <button class="btn btn-outline btn-sm" id="saveShotBtn" title="Download PNG screenshot">
+        <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+        <span>PNG</span>
+      </button>
+      <button class="btn btn-ghost btn-sm" id="forgetTokenBtn" title="Forget saved bearer token">Lock</button>
+      <button class="btn btn-ghost btn-icon" id="themeToggleBtn" title="Toggle light/dark theme">
+        <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="auth-bar" id="authBar">
+    <span class="auth-label">Bearer token (exec or admin):</span>
+    <input class="input" id="tokenInput" type="password" placeholder="Paste agentd bearer token…" autocomplete="off" />
+    <button class="btn btn-primary btn-sm" id="connectTokenBtn">Connect</button>
+    <span class="auth-err" id="authErr"></span>
+  </div>
+
+  <main class="workspace">
+    <section class="phone-pane">
+      <div class="bezel">
+        <div class="screen-stage" id="stage" title="Click to tap · Drag to swipe · Scroll wheel to scroll · Type directly on keyboard">
+          <img id="screenImg" alt="Android screen" />
+          <canvas id="screenCanvas"></canvas>
+          <canvas id="fxCanvas"></canvas>
+        </div>
+      </div>
+      <div class="nav-bar">
+        <button class="btn btn-outline btn-sm" data-key="KEYCODE_BACK">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg><span>Back</span>
+        </button>
+        <button class="btn btn-outline btn-sm" data-key="KEYCODE_HOME">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg><span>Home</span>
+        </button>
+        <button class="btn btn-outline btn-sm" data-key="KEYCODE_APP_SWITCH">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><rect width="14" height="14" x="5" y="5" rx="2"/></svg><span>Recents</span>
+        </button>
+        <button class="btn btn-outline btn-sm" data-key="KEYCODE_POWER">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg><span>Power</span>
+        </button>
+      </div>
+    </section>
+
+    <section class="right-pane">
+      <div class="controls-strip">
+        <div class="group grow">
+          <input class="input" id="textInput" type="text" placeholder="Type text directly to phone…" />
+          <button class="btn btn-secondary" id="sendTextBtn">Type</button>
+          <button class="btn btn-outline btn-icon" data-key="KEYCODE_ENTER" title="Enter">
+            <svg class="icon" viewBox="0 0 24 24"><polyline points="9 10 4 15 9 20"/><path d="M20 4v7a4 4 0 0 1-4 4H4"/></svg>
+          </button>
+          <button class="btn btn-outline btn-icon" data-key="KEYCODE_DEL" title="Backspace">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"/><line x1="18" x2="12" y1="9" y2="15"/><line x1="12" x2="18" y1="9" y2="15"/></svg>
+          </button>
+          <button class="btn btn-outline btn-active" id="directKeyBtn" title="Forward keyboard directly to phone when not focused in a text box">
+            <span id="directKeyLabel">Keys: On</span>
+          </button>
+        </div>
+        <div class="separator"></div>
+        <div class="group">
+          <select class="select" id="appSelect"><option value="">Apps…</option></select>
+          <button class="btn btn-outline" id="launchAppBtn">Open</button>
+        </div>
+      </div>
+
+      <div class="chat-area">
+        <div class="chat-header">
+          <div class="chat-title">
+            <svg class="icon" viewBox="0 0 24 24"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+            <span>AI Control</span>
+            <span class="badge badge-outline" id="modelBadge">Gemini</span>
+          </div>
+          <div class="topbar-group">
+            <div class="tabs-list" id="modeBar" role="tablist">
+              <button class="tabs-trigger active" data-mode="hybrid" title="Fast model executes; thinking model plans & analyzes">Hybrid</button>
+              <button class="tabs-trigger" data-mode="fast" title="Fast actions only">Fast</button>
+              <button class="tabs-trigger" data-mode="think" title="Deep thinking every step">Think</button>
+            </div>
+            <button class="btn btn-ghost btn-sm" id="clearChatBtn">Clear</button>
+          </div>
+        </div>
+
+        <div class="chat-log" id="chatLog">
+          <div class="msg assistant md"><p>Connect with your bearer token to view and control your Android phone.</p></div>
+        </div>
+
+        <div class="chat-footer">
+          <div class="footer-meta">
+            <div class="chips">
+              <button class="chip" data-prompt="What is currently on the screen?">What's on screen?</button>
+              <button class="chip" data-prompt="Go to the Home screen">Go Home</button>
+              <button class="chip" data-prompt="Open Settings and find Display brightness">Display settings</button>
+              <button class="chip" data-prompt="Summarize what's visible on this screen">Summarize screen</button>
+            </div>
+            <div class="chat-status" id="chatStatus"></div>
+          </div>
+
+          <div class="chat-composer">
+            <textarea class="textarea" id="chatInput" rows="1" placeholder="Tell Gemini what to do on the phone…"></textarea>
+            <button class="btn btn-primary composer-btn" id="chatSendBtn">Send</button>
+            <button class="btn btn-destructive composer-btn hidden" id="chatStopBtn">Stop</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

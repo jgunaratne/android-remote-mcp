@@ -1,0 +1,607 @@
+import { renderMarkdown } from './markdown.js';
+
+const TOKEN_KEY = 'agentd_jtui_token';
+const API_BASE = location.pathname.endsWith('/') ? `${location.pathname}api` : `${location.pathname}/api`;
+
+const KEY_MAP = {
+  Backspace: 'KEYCODE_DEL',
+  Delete: 'KEYCODE_FORWARD_DEL',
+  Enter: 'KEYCODE_ENTER',
+  Escape: 'KEYCODE_BACK',
+  Tab: 'KEYCODE_TAB',
+  ArrowUp: 'KEYCODE_DPAD_UP',
+  ArrowDown: 'KEYCODE_DPAD_DOWN',
+  ArrowLeft: 'KEYCODE_DPAD_LEFT',
+  ArrowRight: 'KEYCODE_DPAD_RIGHT',
+};
+
+const $ = (id) => document.getElementById(id);
+const stage = $('stage');
+const screenImg = $('screenImg');
+const screenCanvas = $('screenCanvas');
+const screenCtx = screenCanvas.getContext('2d');
+const fxCanvas = $('fxCanvas');
+const fxCtx = fxCanvas.getContext('2d');
+const deviceSelect = $('deviceSelect');
+const appSelect = $('appSelect');
+const statusBadge = $('statusBadge');
+const statusText = $('statusText');
+const modelBadge = $('modelBadge');
+const statusLine = $('statusLine');
+const textInput = $('textInput');
+const modeLiveBtn = $('modeLiveBtn');
+const modeSnapBtn = $('modeSnapBtn');
+const directKeyBtn = $('directKeyBtn');
+const directKeyLabel = $('directKeyLabel');
+const authBar = $('authBar');
+const tokenInput = $('tokenInput');
+const authErr = $('authErr');
+const chatLog = $('chatLog');
+const chatInput = $('chatInput');
+const chatSendBtn = $('chatSendBtn');
+const chatStopBtn = $('chatStopBtn');
+const chatStatus = $('chatStatus');
+
+const sessionId = 'sess-' + Math.random().toString(36).slice(2, 10);
+let bearerToken = '';
+let devices = [];
+let activeDevice = null;
+let streamMode = 'live';
+let snapTimer = null;
+let streamWs = null;
+let wsReconnectTimer = null;
+let decodingFrame = false;
+let pendingBlob = null;
+let lastShotUrl = null;
+let directKeys = true;
+let pointerStart = null;
+let wheelCooldown = 0;
+let chatAbort = null;
+let chatMode = 'hybrid';
+let keyQueue = Promise.resolve();
+let pendingChars = '';
+let charFlushTimer = null;
+
+$('themeToggleBtn').addEventListener('click', () => document.documentElement.classList.toggle('dark'));
+const setStatus = (msg) => { statusLine.textContent = msg; };
+
+function authHeaders(extra = {}) {
+  return bearerToken ? { ...extra, Authorization: `Bearer ${bearerToken}` } : { ...extra };
+}
+
+function syncCanvasSize() {
+  fxCanvas.width = stage.clientWidth;
+  fxCanvas.height = stage.clientHeight;
+}
+window.addEventListener('resize', syncCanvasSize);
+
+function drawRipple(x, y, color = '250, 250, 250') {
+  syncCanvasSize();
+  let r = 6;
+  let alpha = 0.9;
+  const step = () => {
+    fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+    fxCtx.beginPath();
+    fxCtx.arc(x, y, r, 0, Math.PI * 2);
+    fxCtx.strokeStyle = `rgba(${color}, ${alpha})`;
+    fxCtx.lineWidth = 2.5;
+    fxCtx.stroke();
+    r += 3;
+    alpha -= 0.08;
+    if (alpha > 0) requestAnimationFrame(step);
+    else fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+  };
+  requestAnimationFrame(step);
+}
+
+function drawDragLine(x1, y1, x2, y2, color = '250, 250, 250') {
+  syncCanvasSize();
+  fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+  fxCtx.beginPath();
+  fxCtx.moveTo(x1, y1);
+  fxCtx.lineTo(x2, y2);
+  fxCtx.strokeStyle = `rgba(${color}, 0.85)`;
+  fxCtx.lineWidth = 2.5;
+  fxCtx.lineCap = 'round';
+  fxCtx.stroke();
+}
+
+function toDeviceCoords(clientX, clientY) {
+  const rect = stage.getBoundingClientRect();
+  const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+  return {
+    x: Math.round(nx * activeDevice.width),
+    y: Math.round(ny * activeDevice.height),
+    lx: clientX - rect.left,
+    ly: clientY - rect.top,
+  };
+}
+
+function toStageCoords(dx, dy) {
+  return {
+    lx: (dx / activeDevice.width) * stage.clientWidth,
+    ly: (dy / activeDevice.height) * stage.clientHeight,
+  };
+}
+
+async function postApi(subpath, body) {
+  const res = await fetch(`${API_BASE}/${subpath}`, {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error?.message || err?.error || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+async function fetchScreenshotBlob(serial) {
+  const res = await fetch(`${API_BASE}/screenshot?serial=${encodeURIComponent(serial)}&t=${Date.now()}`, {
+    headers: authHeaders(),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.blob();
+}
+
+async function showOneScreenshot(serial) {
+  try {
+    const blob = await fetchScreenshotBlob(serial);
+    const url = URL.createObjectURL(blob);
+    if (lastShotUrl) URL.revokeObjectURL(lastShotUrl);
+    lastShotUrl = url;
+    screenImg.src = url;
+  } catch {}
+}
+
+function stopStream() {
+  if (snapTimer) { clearInterval(snapTimer); snapTimer = null; }
+  if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+  if (streamWs) { streamWs.onclose = null; streamWs.onerror = null; streamWs.close(); streamWs = null; }
+  pendingBlob = null;
+  decodingFrame = false;
+  screenCanvas.style.display = 'none';
+  screenImg.style.display = 'block';
+}
+
+async function renderBlob(blob) {
+  if (decodingFrame) { pendingBlob = blob; return; }
+  decodingFrame = true;
+  try {
+    const bmp = await createImageBitmap(blob);
+    if (screenCanvas.width !== bmp.width || screenCanvas.height !== bmp.height) {
+      screenCanvas.width = bmp.width;
+      screenCanvas.height = bmp.height;
+    }
+    screenCanvas.style.display = 'block';
+    screenImg.style.display = 'none';
+    screenCtx.drawImage(bmp, 0, 0);
+    bmp.close();
+  } catch {
+    // Ignore transient partial frame.
+  } finally {
+    decodingFrame = false;
+    if (pendingBlob) {
+      const next = pendingBlob;
+      pendingBlob = null;
+      renderBlob(next);
+    }
+  }
+}
+
+function startStream() {
+  stopStream();
+  if (!activeDevice || !bearerToken) return;
+  stage.style.aspectRatio = `${activeDevice.width} / ${activeDevice.height}`;
+  syncCanvasSize();
+
+  if (streamMode === 'live') {
+    showOneScreenshot(activeDevice.serial);
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const q = new URLSearchParams({
+      serial: activeDevice.serial,
+      w: String(activeDevice.width),
+      h: String(activeDevice.height),
+    });
+    let frameCount = 0;
+    let lastFpsTick = performance.now();
+    let wsOpened = false;
+
+    streamWs = new WebSocket(`${proto}//${location.host}${API_BASE}/stream-ws?${q}`, ['agentd', `bearer.${bearerToken}`]);
+    streamWs.binaryType = 'blob';
+    streamWs.onopen = () => {
+      wsOpened = true;
+      setStatus(`Live · ${activeDevice.width}×${activeDevice.height}`);
+    };
+    streamWs.onmessage = (e) => {
+      if (e.data instanceof Blob) {
+        renderBlob(e.data);
+        frameCount++;
+        const now = performance.now();
+        if (now - lastFpsTick >= 1000) {
+          const fps = Math.round((frameCount * 1000) / (now - lastFpsTick));
+          setStatus(`Live · ${fps} fps · ${activeDevice.width}×${activeDevice.height}`);
+          frameCount = 0;
+          lastFpsTick = now;
+        }
+      }
+    };
+    streamWs.onerror = () => {
+      if (!wsOpened && streamMode === 'live') {
+        streamMode = 'snap';
+        modeSnapBtn.classList.add('active');
+        modeLiveBtn.classList.remove('active');
+        startStream();
+      }
+    };
+    streamWs.onclose = () => {
+      if (wsOpened && streamMode === 'live' && activeDevice && bearerToken) {
+        setStatus('Reconnecting stream…');
+        wsReconnectTimer = setTimeout(startStream, 1500);
+      }
+    };
+  } else {
+    showOneScreenshot(activeDevice.serial);
+    snapTimer = setInterval(() => activeDevice && showOneScreenshot(activeDevice.serial), 1000);
+    setStatus(`Snapshot · ${activeDevice.width}×${activeDevice.height}`);
+  }
+}
+
+async function loadApps() {
+  if (!activeDevice || !bearerToken) return;
+  appSelect.innerHTML = '<option value="">Loading apps…</option>';
+  try {
+    const res = await fetch(`${API_BASE}/apps?serial=${encodeURIComponent(activeDevice.serial)}`, {
+      headers: authHeaders(),
+    });
+    const { apps } = await res.json();
+    appSelect.innerHTML = '<option value="">Launch an app…</option>' +
+      (apps || []).map((p) => `<option value="${p}">${p}</option>`).join('');
+  } catch {
+    appSelect.innerHTML = '<option value="">Failed to load apps</option>';
+  }
+}
+
+async function refreshDevices() {
+  if (!bearerToken) return;
+  authErr.textContent = '';
+  try {
+    const res = await fetch(`${API_BASE}/devices`, { headers: authHeaders() });
+    if (res.status === 401 || res.status === 403) {
+      authBar.classList.remove('hidden');
+      authErr.textContent = 'Invalid or insufficient token (needs exec or admin scope).';
+      statusText.textContent = 'Unauthorized';
+      statusBadge.classList.add('offline');
+      return;
+    }
+    const data = await res.json();
+    authBar.classList.add('hidden');
+    try { localStorage.setItem(TOKEN_KEY, bearerToken); } catch {}
+    if (data.fastModel && data.thinkModel) {
+      modelBadge.textContent = `${data.fastModel.replace('gemini-', '')} + ${data.thinkModel.replace('gemini-', '')}`;
+    }
+    devices = data.devices || [];
+    deviceSelect.innerHTML = devices.length
+      ? devices.map((d) => `<option value="${d.serial}">${d.model} (${d.serial})</option>`).join('')
+      : '<option value="">No ADB devices found</option>';
+    if (devices.length) {
+      activeDevice = devices[0];
+      statusText.textContent = 'Connected';
+      statusBadge.classList.remove('offline');
+      startStream();
+      loadApps();
+    } else {
+      activeDevice = null;
+      statusText.textContent = 'No Device';
+      statusBadge.classList.add('offline');
+      stopStream();
+      setStatus('Plug in Android phone & accept USB debugging');
+    }
+  } catch (e) {
+    statusText.textContent = 'Error';
+    statusBadge.classList.add('offline');
+    setStatus(e.message);
+  }
+}
+
+function connectWithToken(raw) {
+  const t = (raw || '').trim();
+  if (!t) { authErr.textContent = 'Enter a bearer token.'; return; }
+  bearerToken = t;
+  refreshDevices();
+}
+
+$('connectTokenBtn').addEventListener('click', () => connectWithToken(tokenInput.value));
+tokenInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); connectWithToken(tokenInput.value); }
+});
+$('forgetTokenBtn').addEventListener('click', () => {
+  bearerToken = '';
+  tokenInput.value = '';
+  try { localStorage.removeItem(TOKEN_KEY); } catch {}
+  stopStream();
+  activeDevice = null;
+  statusText.textContent = 'Locked';
+  statusBadge.classList.add('offline');
+  authBar.classList.remove('hidden');
+});
+
+// --- Chat ---
+
+function appendMsg(cls, text) {
+  const div = document.createElement('div');
+  if (cls === 'assistant' || cls === 'think') {
+    div.className = `msg ${cls} md`;
+    div.innerHTML = renderMarkdown(text);
+  } else {
+    div.className = `msg ${cls}`;
+    div.textContent = text;
+  }
+  chatLog.appendChild(div);
+  chatLog.scrollTop = chatLog.scrollHeight;
+  return div;
+}
+
+function appendToolPill(name, args, model) {
+  const div = document.createElement('div');
+  div.className = 'tool-pill';
+  const argStr = Object.entries(args || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ');
+  const tag = model ? `[${model.replace('gemini-', '')}] ` : '';
+  div.textContent = `${tag}${name}(${argStr})`;
+  chatLog.appendChild(div);
+  chatLog.scrollTop = chatLog.scrollHeight;
+}
+
+document.querySelectorAll('#modeBar button').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    chatMode = btn.dataset.mode;
+    document.querySelectorAll('#modeBar button').forEach((b) => b.classList.toggle('active', b === btn));
+  });
+});
+
+function setChatBusy(busy) {
+  chatSendBtn.disabled = busy;
+  chatInput.disabled = busy;
+  chatStopBtn.classList.toggle('hidden', !busy);
+  if (!busy) chatStatus.textContent = '';
+}
+
+async function sendChat(overrideText) {
+  const text = (overrideText ?? chatInput.value).trim();
+  if (!text || !activeDevice || !bearerToken || chatAbort) return;
+  if (overrideText == null) chatInput.value = '';
+  appendMsg('user', text);
+  setChatBusy(true);
+  chatStatus.textContent = 'Starting…';
+
+  const ac = new AbortController();
+  chatAbort = ac;
+  try {
+    const resp = await fetch(`${API_BASE}/chat`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ serial: activeDevice.serial, message: text, sessionId, mode: chatMode }),
+      signal: ac.signal,
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error(err?.error?.message || err?.error || `HTTP ${resp.status}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split('\n\n');
+      buffer = chunks.pop() || '';
+      for (const chunk of chunks) {
+        const line = chunk.split('\n').find((l) => l.startsWith('data: '));
+        if (!line) continue;
+        const evt = JSON.parse(line.slice(6));
+        if (evt.type === 'status') chatStatus.textContent = evt.text;
+        else if (evt.type === 'think') appendMsg('think', evt.text);
+        else if (evt.type === 'thought') appendMsg('assistant', evt.text);
+        else if (evt.type === 'tool') {
+          appendToolPill(evt.name, evt.args, evt.model);
+          if (evt.name === 'tap' && activeDevice) {
+            const p = toStageCoords(evt.args.x, evt.args.y);
+            drawRipple(p.lx, p.ly, '167, 139, 250');
+          } else if (evt.name === 'swipe' && activeDevice) {
+            const p1 = toStageCoords(evt.args.x1, evt.args.y1);
+            const p2 = toStageCoords(evt.args.x2, evt.args.y2);
+            drawDragLine(p1.lx, p1.ly, p2.lx, p2.ly, '167, 139, 250');
+            setTimeout(() => fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height), 450);
+          }
+        } else if (evt.type === 'assistant') appendMsg('assistant', evt.text);
+        else if (evt.type === 'error') appendMsg('error', evt.text);
+      }
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') appendMsg('error', err.message || String(err));
+  } finally {
+    chatAbort = null;
+    setChatBusy(false);
+    chatInput.focus();
+  }
+}
+
+chatSendBtn.addEventListener('click', () => sendChat());
+chatInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
+});
+chatStopBtn.addEventListener('click', async () => {
+  chatAbort?.abort();
+  await postApi('chat/stop', { sessionId }).catch(() => {});
+});
+$('clearChatBtn').addEventListener('click', async () => {
+  chatAbort?.abort();
+  await postApi('chat/reset', { sessionId }).catch(() => {});
+  chatLog.innerHTML = '<div class="msg assistant md"><p>Chat cleared. What should I do on the phone?</p></div>';
+});
+document.querySelectorAll('.chip').forEach((c) => c.addEventListener('click', () => sendChat(c.dataset.prompt)));
+
+// --- Direct Touch, Keyboard & Controls ---
+
+deviceSelect.addEventListener('change', () => {
+  activeDevice = devices.find((d) => d.serial === deviceSelect.value) || null;
+  startStream();
+  loadApps();
+});
+$('refreshDevicesBtn').addEventListener('click', refreshDevices);
+modeLiveBtn.addEventListener('click', () => {
+  streamMode = 'live'; modeLiveBtn.classList.add('active'); modeSnapBtn.classList.remove('active'); startStream();
+});
+modeSnapBtn.addEventListener('click', () => {
+  streamMode = 'snap'; modeSnapBtn.classList.add('active'); modeLiveBtn.classList.remove('active'); startStream();
+});
+
+stage.addEventListener('pointerdown', (e) => {
+  if (document.activeElement && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
+  if (!activeDevice || !bearerToken) return;
+  stage.setPointerCapture(e.pointerId);
+  pointerStart = { ...toDeviceCoords(e.clientX, e.clientY), time: Date.now() };
+});
+stage.addEventListener('pointermove', (e) => {
+  if (!pointerStart || !activeDevice) return;
+  const cur = toDeviceCoords(e.clientX, e.clientY);
+  if (Math.hypot(cur.lx - pointerStart.lx, cur.ly - pointerStart.ly) > 8) {
+    drawDragLine(pointerStart.lx, pointerStart.ly, cur.lx, cur.ly);
+  }
+});
+stage.addEventListener('pointerup', async (e) => {
+  if (!pointerStart || !activeDevice) return;
+  const end = toDeviceCoords(e.clientX, e.clientY);
+  const start = pointerStart;
+  pointerStart = null;
+  fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+  const dist = Math.hypot(end.lx - start.lx, end.ly - start.ly);
+  try {
+    if (dist < 10) {
+      drawRipple(end.lx, end.ly);
+      setStatus(`Tap (${end.x}, ${end.y})`);
+      await postApi('tap', { serial: activeDevice.serial, x: end.x, y: end.y });
+    } else {
+      const duration = Math.min(800, Math.max(120, Date.now() - start.time));
+      setStatus(`Swipe (${start.x},${start.y}) → (${end.x},${end.y})`);
+      await postApi('swipe', { serial: activeDevice.serial, x1: start.x, y1: start.y, x2: end.x, y2: end.y, duration });
+    }
+  } catch (err) { setStatus(`Error: ${err.message}`); }
+});
+
+stage.addEventListener('wheel', async (e) => {
+  if (!activeDevice || !bearerToken) return;
+  e.preventDefault();
+  const now = Date.now();
+  if (now - wheelCooldown < 280) return;
+  wheelCooldown = now;
+  const cx = Math.round(activeDevice.width / 2);
+  const cy = Math.round(activeDevice.height / 2);
+  const delta = Math.round(activeDevice.height * 0.25);
+  const y2 = e.deltaY > 0 ? cy - delta : cy + delta;
+  try {
+    await postApi('swipe', { serial: activeDevice.serial, x1: cx, y1: cy, x2: cx, y2, duration: 220 });
+  } catch (err) { setStatus(`Error: ${err.message}`); }
+}, { passive: false });
+
+document.querySelectorAll('[data-key]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    if (!activeDevice || !bearerToken) return;
+    const keycode = btn.dataset.key;
+    setStatus(`Key ${keycode}`);
+    try { await postApi('key', { serial: activeDevice.serial, keycode }); }
+    catch (err) { setStatus(`Error: ${err.message}`); }
+  });
+});
+
+async function sendText() {
+  if (!activeDevice || !bearerToken || !textInput.value) return;
+  const text = textInput.value;
+  textInput.value = '';
+  setStatus(`Typing "${text}"`);
+  try { await postApi('text', { serial: activeDevice.serial, text }); }
+  catch (err) { setStatus(`Error: ${err.message}`); }
+}
+$('sendTextBtn').addEventListener('click', sendText);
+textInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendText(); } });
+
+directKeyBtn.addEventListener('click', () => {
+  directKeys = !directKeys;
+  directKeyLabel.textContent = `Keys: ${directKeys ? 'On' : 'Off'}`;
+  directKeyBtn.classList.toggle('btn-active', directKeys);
+});
+
+const isPageInputFocused = () => Boolean(document.activeElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName));
+const enqueuePhoneAction = (fn) => { keyQueue = keyQueue.then(fn).catch((err) => setStatus(`Error: ${err.message}`)); };
+
+function flushPendingChars() {
+  if (charFlushTimer) { clearTimeout(charFlushTimer); charFlushTimer = null; }
+  if (!pendingChars || !activeDevice) { pendingChars = ''; return; }
+  const batch = pendingChars;
+  pendingChars = '';
+  const serial = activeDevice.serial;
+  enqueuePhoneAction(() => postApi('text', { serial, text: batch }));
+}
+
+window.addEventListener('keydown', (e) => {
+  if (!directKeys || !activeDevice || !bearerToken || isPageInputFocused()) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const mapped = KEY_MAP[e.key];
+  if (mapped) {
+    e.preventDefault();
+    flushPendingChars();
+    const serial = activeDevice.serial;
+    enqueuePhoneAction(() => postApi('key', { serial, keycode: mapped }));
+    return;
+  }
+  if (e.key.length === 1) {
+    e.preventDefault();
+    pendingChars += e.key;
+    if (!charFlushTimer) charFlushTimer = setTimeout(flushPendingChars, 40);
+  }
+});
+
+window.addEventListener('paste', (e) => {
+  if (!directKeys || !activeDevice || !bearerToken || isPageInputFocused()) return;
+  const text = e.clipboardData?.getData('text');
+  if (!text) return;
+  e.preventDefault();
+  flushPendingChars();
+  const serial = activeDevice.serial;
+  setStatus(`Pasting (${text.length} chars)`);
+  enqueuePhoneAction(() => postApi('text', { serial, text }));
+});
+
+$('launchAppBtn').addEventListener('click', async () => {
+  if (!activeDevice || !bearerToken || !appSelect.value) return;
+  const pkg = appSelect.value;
+  setStatus(`Launching ${pkg}`);
+  try { await postApi('launch', { serial: activeDevice.serial, pkg }); }
+  catch (err) { setStatus(`Error: ${err.message}`); }
+});
+
+$('saveShotBtn').addEventListener('click', async () => {
+  if (!activeDevice || !bearerToken) return;
+  try {
+    const blob = await fetchScreenshotBlob(activeDevice.serial);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${activeDevice.model.replace(/\s+/g, '_')}_${Date.now()}.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch {}
+});
+
+try {
+  const saved = localStorage.getItem(TOKEN_KEY) || '';
+  if (saved) {
+    tokenInput.value = saved;
+    connectWithToken(saved);
+  }
+} catch {}
