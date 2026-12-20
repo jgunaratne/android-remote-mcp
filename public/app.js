@@ -23,6 +23,10 @@ const screenCtx = screenCanvas.getContext('2d');
 const fxCanvas = $('fxCanvas');
 const fxCtx = fxCanvas.getContext('2d');
 const deviceSelect = $('deviceSelect');
+const toggleConnectBtn = $('toggleConnectBtn');
+const stageOverlay = $('stageOverlay');
+const overlayTitle = $('overlayTitle');
+const overlaySub = $('overlaySub');
 const appSelect = $('appSelect');
 const statusBadge = $('statusBadge');
 const statusText = $('statusText');
@@ -46,6 +50,8 @@ const sessionId = 'sess-' + Math.random().toString(36).slice(2, 10);
 let bearerToken = '';
 let devices = [];
 let activeDevice = null;
+let manuallyDisconnected = false;
+let devicePollTimer = null;
 let streamMode = 'live';
 let snapTimer = null;
 let streamWs = null;
@@ -64,6 +70,42 @@ let charFlushTimer = null;
 
 $('themeToggleBtn').addEventListener('click', () => document.documentElement.classList.toggle('dark'));
 const setStatus = (msg) => { statusLine.textContent = msg; };
+
+function showOverlay(title, sub) {
+  overlayTitle.textContent = title;
+  overlaySub.textContent = sub;
+  stageOverlay.classList.remove('hidden');
+}
+
+function hideOverlay() {
+  stageOverlay.classList.add('hidden');
+}
+
+function syncConnectButton() {
+  if (manuallyDisconnected) {
+    toggleConnectBtn.textContent = 'Connect';
+    toggleConnectBtn.classList.add('btn-primary');
+    toggleConnectBtn.classList.remove('btn-outline');
+  } else {
+    toggleConnectBtn.textContent = 'Disconnect';
+    toggleConnectBtn.classList.remove('btn-primary');
+    toggleConnectBtn.classList.add('btn-outline');
+  }
+}
+
+function startDevicePolling() {
+  if (devicePollTimer) return;
+  devicePollTimer = setInterval(() => {
+    if (bearerToken) refreshDevices({ silent: true });
+  }, 3000);
+}
+
+function stopDevicePolling() {
+  if (devicePollTimer) {
+    clearInterval(devicePollTimer);
+    devicePollTimer = null;
+  }
+}
 
 function authHeaders(extra = {}) {
   return bearerToken ? { ...extra, Authorization: `Bearer ${bearerToken}` } : { ...extra };
@@ -216,7 +258,21 @@ function startStream() {
       setStatus(`Live · ${activeDevice.width}×${activeDevice.height}`);
     };
     streamWs.onmessage = (e) => {
+      if (typeof e.data === 'string') {
+        try {
+          const msg = JSON.parse(e.data);
+          if (msg.type === 'device_disconnected') {
+            showOverlay('Phone disconnected', 'Plug in your Android device via USB to reconnect automatically.');
+            statusText.textContent = 'Disconnected';
+            statusBadge.classList.add('offline');
+            setStatus('Waiting for device…');
+            refreshDevices({ silent: true });
+          }
+        } catch {}
+        return;
+      }
       if (e.data instanceof Blob) {
+        hideOverlay();
         renderBlob(e.data);
         frameCount++;
         const now = performance.now();
@@ -264,12 +320,13 @@ async function loadApps() {
   }
 }
 
-async function refreshDevices() {
+async function refreshDevices({ silent = false } = {}) {
   if (!bearerToken) return;
-  authErr.textContent = '';
+  if (!silent) authErr.textContent = '';
   try {
     const res = await fetch(`${API_BASE}/devices`, { headers: authHeaders() });
     if (res.status === 401 || res.status === 403) {
+      stopDevicePolling();
       authBar.classList.remove('hidden');
       authErr.textContent = 'Invalid or insufficient token (needs exec or admin scope).';
       statusText.textContent = 'Unauthorized';
@@ -278,33 +335,94 @@ async function refreshDevices() {
     }
     const data = await res.json();
     authBar.classList.add('hidden');
+    startDevicePolling();
     try { localStorage.setItem(TOKEN_KEY, bearerToken); } catch {}
     if (data.fastModel && data.thinkModel) {
       modelBadge.textContent = `${data.fastModel.replace('gemini-', '')} + ${data.thinkModel.replace('gemini-', '')}`;
     }
-    devices = data.devices || [];
-    deviceSelect.innerHTML = devices.length
-      ? devices.map((d) => `<option value="${d.serial}">${d.model} (${d.serial})</option>`).join('')
-      : '<option value="">No ADB devices found</option>';
-    if (devices.length) {
-      activeDevice = devices[0];
+
+    const allDevices = data.devices || [];
+    const onlineDevices = allDevices.filter((d) => !d.state || d.state === 'device');
+    const unauthorizedDevice = allDevices.find((d) => d.state === 'unauthorized');
+    const prevSerial = activeDevice?.serial || '';
+
+    devices = onlineDevices;
+    const desiredSelection = onlineDevices.some((d) => d.serial === deviceSelect.value)
+      ? deviceSelect.value
+      : (onlineDevices[0]?.serial || '');
+    const listSignature = onlineDevices.map((d) => `${d.serial}:${d.model}`).join('|');
+    if (deviceSelect.dataset.sig !== listSignature) {
+      deviceSelect.dataset.sig = listSignature;
+      deviceSelect.innerHTML = onlineDevices.length
+        ? onlineDevices.map((d) => `<option value="${d.serial}">${d.model} (${d.serial})</option>`).join('')
+        : '<option value="">No ADB devices</option>';
+      if (desiredSelection) deviceSelect.value = desiredSelection;
+    }
+
+    syncConnectButton();
+    if (manuallyDisconnected) {
+      if (activeDevice) {
+        activeDevice = null;
+        stopStream();
+      }
+      statusText.textContent = 'Disconnected';
+      statusBadge.classList.add('offline');
+      showOverlay('Phone disconnected', 'Click Connect to resume viewing and controlling your phone.');
+      setStatus(onlineDevices.length ? `${onlineDevices[0].model} ready` : 'Waiting for USB device…');
+      return;
+    }
+
+    const nextDevice = onlineDevices.find((d) => d.serial === deviceSelect.value) || onlineDevices[0] || null;
+    if (nextDevice) {
+      const changed = !activeDevice || activeDevice.serial !== nextDevice.serial;
+      activeDevice = nextDevice;
       statusText.textContent = 'Connected';
       statusBadge.classList.remove('offline');
-      startStream();
-      loadApps();
+      hideOverlay();
+      if (changed) {
+        startStream();
+        loadApps();
+      }
     } else {
-      activeDevice = null;
-      statusText.textContent = 'No Device';
-      statusBadge.classList.add('offline');
-      stopStream();
-      setStatus('Plug in Android phone & accept USB debugging');
+      if (activeDevice || prevSerial) {
+        activeDevice = null;
+        stopStream();
+      }
+      if (unauthorizedDevice) {
+        statusText.textContent = 'Unauthorized';
+        statusBadge.classList.add('offline');
+        showOverlay('Authorize USB debugging', `Tap "Allow" on your phone (${unauthorizedDevice.serial}) to connect.`);
+        setStatus('Waiting for USB authorization…');
+      } else {
+        statusText.textContent = 'Disconnected';
+        statusBadge.classList.add('offline');
+        showOverlay('No phone connected', 'Plug in an Android device via USB to connect automatically.');
+        setStatus('Waiting for USB device…');
+      }
     }
   } catch (e) {
-    statusText.textContent = 'Error';
-    statusBadge.classList.add('offline');
-    setStatus(e.message);
+    if (!silent) {
+      statusText.textContent = 'Error';
+      statusBadge.classList.add('offline');
+      setStatus(e.message);
+    }
   }
 }
+
+toggleConnectBtn.addEventListener('click', () => {
+  manuallyDisconnected = !manuallyDisconnected;
+  syncConnectButton();
+  if (manuallyDisconnected) {
+    activeDevice = null;
+    stopStream();
+    statusText.textContent = 'Disconnected';
+    statusBadge.classList.add('offline');
+    showOverlay('Phone disconnected', 'Click Connect to resume viewing and controlling your phone.');
+    setStatus('Disconnected');
+  } else {
+    refreshDevices();
+  }
+});
 
 function connectWithToken(raw) {
   const t = (raw || '').trim();
@@ -321,6 +439,7 @@ $('forgetTokenBtn').addEventListener('click', () => {
   bearerToken = '';
   tokenInput.value = '';
   try { localStorage.removeItem(TOKEN_KEY); } catch {}
+  stopDevicePolling();
   stopStream();
   activeDevice = null;
   statusText.textContent = 'Locked';

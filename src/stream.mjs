@@ -12,28 +12,36 @@ import {
 
 const streams = new Map();
 
-export function sendWsBinary(socket, payload) {
+function sendWsFrame(socket, opcode, payload) {
   if (socket.destroyed || !socket.writable) return;
-  if (socket.writableLength > 512 * 1024) return;
+  if (opcode === 0x82 && socket.writableLength > 512 * 1024) return;
   const len = payload.length;
   let header;
   if (len < 126) {
     header = Buffer.allocUnsafe(2);
-    header[0] = 0x82;
+    header[0] = opcode;
     header[1] = len;
   } else if (len < 65536) {
     header = Buffer.allocUnsafe(4);
-    header[0] = 0x82;
+    header[0] = opcode;
     header[1] = 126;
     header.writeUInt16BE(len, 2);
   } else {
     header = Buffer.allocUnsafe(10);
-    header[0] = 0x82;
+    header[0] = opcode;
     header[1] = 127;
     header.writeBigUInt64BE(BigInt(len), 2);
   }
   socket.write(header);
   socket.write(payload);
+}
+
+export function sendWsBinary(socket, payload) {
+  sendWsFrame(socket, 0x82, payload);
+}
+
+function sendWsText(socket, obj) {
+  sendWsFrame(socket, 0x81, Buffer.from(JSON.stringify(obj), 'utf8'));
 }
 
 function getOrCreateStream(serial, width, height) {
@@ -157,11 +165,18 @@ function getOrCreateStream(serial, width, height) {
       }
     });
 
-    const onExit = () => {
+    const onExit = (code) => {
       if (state.adbProc !== adbProc) return;
       stopProcs();
+      const failed = typeof code === 'number' && code !== 0;
+      if (failed) {
+        state.lastFrame = null;
+        for (const sock of state.wsClients) {
+          try { sendWsText(sock, { type: 'device_disconnected' }); } catch {}
+        }
+      }
       if (!state.stopped && hasViewers()) {
-        state.restartTimer = setTimeout(startPipeline, 300);
+        state.restartTimer = setTimeout(startPipeline, failed ? 2000 : 300);
       }
     };
     adbProc.on('close', onExit);

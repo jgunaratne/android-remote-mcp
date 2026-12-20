@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { escapeAdbInputText } from '../src/adb.mjs';
+import { escapeAdbInputText, parseAdbDevicesOutput } from '../src/adb.mjs';
 import { sanitizeHistory, trimOldImages } from '../src/chat.mjs';
 import { shouldPlanUpfront } from '../src/gemini.mjs';
 import { renderMarkdown } from '../public/markdown.js';
@@ -37,6 +37,20 @@ test('trimOldImages keeps only the newest N images across user and functionRespo
 test('shouldPlanUpfront routes simple vs complex prompts', () => {
   assert.equal(shouldPlanUpfront('Go home'), false);
   assert.equal(shouldPlanUpfront('Compare the top 3 items and summarize them'), true);
+});
+
+test('parseAdbDevicesOutput captures device, unauthorized, and offline states', () => {
+  const sample = [
+    'List of devices attached',
+    '48161FDAP00624         device usb:1-1 model:Pixel_9_Pro',
+    'ABC123                 unauthorized usb:1-2',
+    'OFF999                 offline',
+  ].join('\n');
+  assert.deepEqual(parseAdbDevicesOutput(sample), [
+    { serial: '48161FDAP00624', state: 'device' },
+    { serial: 'ABC123', state: 'unauthorized' },
+    { serial: 'OFF999', state: 'offline' },
+  ]);
 });
 
 test('renderMarkdown escapes XSS and formats lists, bold, and code', () => {

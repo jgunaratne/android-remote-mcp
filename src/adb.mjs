@@ -20,14 +20,26 @@ export function escapeAdbInputText(text) {
     .replace(/(['"()<>|;&*~$`!?{}[\]])/g, '\\$1');
 }
 
-export async function listDevices() {
-  const { stdout } = await execFileAsync('adb', ['devices', '-l']);
-  const devices = [];
+export function parseAdbDevicesOutput(stdout) {
+  const entries = [];
   for (const raw of stdout.split('\n').slice(1)) {
     const line = raw.trim();
     if (!line) continue;
     const [serial, state] = line.split(/\s+/);
-    if (state !== 'device') continue;
+    if (!serial || !state) continue;
+    entries.push({ serial, state });
+  }
+  return entries;
+}
+
+export async function listDevices() {
+  const { stdout } = await execFileAsync('adb', ['devices', '-l']);
+  const devices = [];
+  for (const { serial, state } of parseAdbDevicesOutput(stdout)) {
+    if (state !== 'device') {
+      devices.push({ serial, state, model: serial, width: 960, height: 2142 });
+      continue;
+    }
     let model = serial;
     let width = 1080;
     let height = 2400;
@@ -45,7 +57,7 @@ export async function listDevices() {
     } catch {
       // Keep defaults on transient ADB query failure.
     }
-    devices.push({ serial, model, width, height });
+    devices.push({ serial, state, model, width, height });
   }
   return devices;
 }
