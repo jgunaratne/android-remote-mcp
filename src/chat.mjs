@@ -134,7 +134,7 @@ async function executePhoneTool({ name, args, serial, size, message, latestScree
   return { result: { ok: false, error: `Unknown tool: ${name}` }, needsScreenCapture: false };
 }
 
-export async function handleChatRequest(req, res, { serial, message, sessionId = 'default', maxSteps = 12, mode = 'hybrid' }) {
+export async function handleChatRequest(req, res, { serial, message, sessionId = 'default', maxSteps = 100, mode = 'hybrid' }) {
   stopChatSession(sessionId);
   const ac = new AbortController();
   activeChatControllers.set(sessionId, ac);
@@ -213,7 +213,7 @@ export async function handleChatRequest(req, res, { serial, message, sessionId =
       ],
     });
 
-    const stepsLimit = Math.min(20, Math.max(1, Number(maxSteps) || 12));
+    const stepsLimit = Math.min(100, Math.max(1, Number(maxSteps) || 100));
 
     for (let step = 0; step < stepsLimit; step++) {
       if (ac.signal.aborted) break;

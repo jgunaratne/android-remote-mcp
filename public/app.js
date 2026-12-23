@@ -1,6 +1,7 @@
 import { renderMarkdown } from './markdown.js';
 
 const TOKEN_KEY = 'agentd_jtui_token';
+const MAX_STEPS_KEY = 'android_remote_max_steps';
 const API_BASE = location.pathname.endsWith('/') ? `${location.pathname}api` : `${location.pathname}/api`;
 
 const KEY_MAP = {
@@ -45,6 +46,7 @@ const chatInput = $('chatInput');
 const chatSendBtn = $('chatSendBtn');
 const chatStopBtn = $('chatStopBtn');
 const chatStatus = $('chatStatus');
+const maxStepsInput = $('maxStepsInput');
 
 const sessionId = 'sess-' + Math.random().toString(36).slice(2, 10);
 let bearerToken = '';
@@ -487,6 +489,23 @@ function setChatBusy(busy) {
   if (!busy) chatStatus.textContent = '';
 }
 
+function getMaxSteps() {
+  const n = Math.round(Number(maxStepsInput.value));
+  const clamped = Number.isFinite(n) ? Math.min(100, Math.max(1, n)) : 100;
+  maxStepsInput.value = String(clamped);
+  return clamped;
+}
+
+maxStepsInput.addEventListener('change', () => {
+  const val = getMaxSteps();
+  try { localStorage.setItem(MAX_STEPS_KEY, String(val)); } catch {}
+});
+
+try {
+  const savedSteps = localStorage.getItem(MAX_STEPS_KEY);
+  if (savedSteps) maxStepsInput.value = String(Math.min(100, Math.max(1, Number(savedSteps) || 100)));
+} catch {}
+
 async function sendChat(overrideText) {
   const text = (overrideText ?? chatInput.value).trim();
   if (!text || !activeDevice || !bearerToken || chatAbort) return;
@@ -501,7 +520,13 @@ async function sendChat(overrideText) {
     const resp = await fetch(`${API_BASE}/chat`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ serial: activeDevice.serial, message: text, sessionId, mode: chatMode }),
+      body: JSON.stringify({
+        serial: activeDevice.serial,
+        message: text,
+        sessionId,
+        mode: chatMode,
+        maxSteps: getMaxSteps(),
+      }),
       signal: ac.signal,
     });
     if (!resp.ok) {

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Android Remote</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=2" />
 </head>
 <body>
   <header class="topbar">
@@ -113,6 +113,10 @@
             <span class="badge badge-outline" id="modelBadge">Gemini</span>
           </div>
           <div class="topbar-group">
+            <label class="steps-field" for="maxStepsInput" title="Max agent steps per message (1–100)">
+              <span>Steps</span>
+              <input class="input" id="maxStepsInput" type="number" min="1" max="100" value="100" />
+            </label>
             <div class="tabs-list" id="modeBar" role="tablist">
               <button class="tabs-trigger active" data-mode="hybrid" title="Fast model executes; thinking model plans & analyzes">Hybrid</button>
               <button class="tabs-trigger" data-mode="fast" title="Fast actions only">Fast</button>
@@ -147,6 +151,6 @@
     </section>
   </main>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=2"></script>
 </body>
 </html>
