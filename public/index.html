@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Android Remote</title>
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link rel="stylesheet" href="styles.css?v=4" />
 </head>
 <body>
   <header class="topbar">
@@ -141,6 +141,8 @@
             <div class="chat-status" id="chatStatus"></div>
           </div>
 
+          <div class="queue-bar hidden" id="queueBar"></div>
+
           <div class="chat-composer">
             <textarea class="textarea" id="chatInput" rows="1" placeholder="Tell Gemini what to do on the phone…"></textarea>
             <button class="btn btn-primary composer-btn" id="chatSendBtn">Send</button>
@@ -151,6 +153,6 @@
     </section>
   </main>
 
-  <script type="module" src="app.js?v=3"></script>
+  <script type="module" src="app.js?v=4"></script>
 </body>
 </html>

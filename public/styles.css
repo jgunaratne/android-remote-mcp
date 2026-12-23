@@ -477,6 +477,48 @@ body { display: flex; flex-direction: column; }
 }
 .chip:hover { background: hsl(var(--accent)); color: hsl(var(--accent-foreground)); }
 .chat-status { font-size: 12px; color: hsl(var(--muted-foreground)); }
+.queue-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.queue-bar.hidden { display: none; }
+.queue-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: calc(var(--radius) - 2px);
+  background: hsl(var(--secondary));
+  border: 1px solid hsl(var(--border));
+  font-size: 12px;
+  color: hsl(var(--foreground));
+}
+.queue-pill-label {
+  color: hsl(var(--muted-foreground));
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.queue-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 340px;
+}
+.queue-pill-remove {
+  border: none;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+.queue-pill-remove:hover { color: hsl(var(--foreground)); }
 .chat-composer { display: flex; gap: 8px; align-items: flex-end; }
 #chatInput { flex: 1; min-height: 44px; max-height: 140px; font-size: 13.5px; }
 .composer-btn { height: 44px; padding: 0 16px; }

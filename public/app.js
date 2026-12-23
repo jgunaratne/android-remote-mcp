@@ -49,6 +49,7 @@ const chatInput = $('chatInput');
 const chatSendBtn = $('chatSendBtn');
 const chatStopBtn = $('chatStopBtn');
 const chatStatus = $('chatStatus');
+const queueBar = $('queueBar');
 const maxStepsInput = $('maxStepsInput');
 
 function loadOrCreateSessionId() {
@@ -81,6 +82,8 @@ let directKeys = true;
 let pointerStart = null;
 let wheelCooldown = 0;
 let chatAbort = null;
+let stopRequested = false;
+let queuedMessages = [];
 let chatMode = 'hybrid';
 let keyQueue = Promise.resolve();
 let pendingChars = '';
@@ -533,9 +536,43 @@ document.querySelectorAll('#modeBar button').forEach((btn) => {
   });
 });
 
+function renderQueue() {
+  if (!queuedMessages.length) {
+    queueBar.classList.add('hidden');
+    queueBar.innerHTML = '';
+    return;
+  }
+  queueBar.classList.remove('hidden');
+  queueBar.innerHTML = '';
+  queuedMessages.forEach((msg, idx) => {
+    const pill = document.createElement('span');
+    pill.className = 'queue-pill';
+    const label = document.createElement('span');
+    label.className = 'queue-pill-label';
+    label.textContent = idx === 0 ? 'Next' : `#${idx + 1}`;
+    const text = document.createElement('span');
+    text.className = 'queue-pill-text';
+    text.textContent = msg;
+    text.title = msg;
+    const remove = document.createElement('button');
+    remove.className = 'queue-pill-remove';
+    remove.type = 'button';
+    remove.textContent = '×';
+    remove.title = 'Remove queued message';
+    remove.addEventListener('click', () => {
+      queuedMessages.splice(idx, 1);
+      renderQueue();
+    });
+    pill.append(label, text, remove);
+    queueBar.appendChild(pill);
+  });
+}
+
 function setChatBusy(busy) {
-  chatSendBtn.disabled = busy;
-  chatInput.disabled = busy;
+  chatSendBtn.textContent = busy ? 'Queue' : 'Send';
+  chatInput.placeholder = busy
+    ? 'Type a follow-up to queue next…'
+    : 'Tell Gemini what to do on the phone…';
   chatStopBtn.classList.toggle('hidden', !busy);
   if (!busy) chatStatus.textContent = '';
 }
@@ -559,8 +596,16 @@ try {
 
 async function sendChat(overrideText) {
   const text = (overrideText ?? chatInput.value).trim();
-  if (!text || !activeDevice || !bearerToken || chatAbort) return;
+  if (!text || !activeDevice || !bearerToken) return;
   if (overrideText == null) chatInput.value = '';
+
+  if (chatAbort) {
+    queuedMessages.push(text);
+    renderQueue();
+    return;
+  }
+
+  stopRequested = false;
   appendMsg('user', text);
   setChatBusy(true);
   chatStatus.textContent = 'Starting…';
@@ -619,8 +664,13 @@ async function sendChat(overrideText) {
     if (err.name !== 'AbortError') appendMsg('error', err.message || String(err));
   } finally {
     chatAbort = null;
-    setChatBusy(false);
-    chatInput.focus();
+    if (!stopRequested && queuedMessages.length > 0 && activeDevice && bearerToken) {
+      const next = queuedMessages.shift();
+      renderQueue();
+      sendChat(next);
+    } else {
+      setChatBusy(false);
+    }
   }
 }
 
@@ -629,10 +679,16 @@ chatInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); }
 });
 chatStopBtn.addEventListener('click', async () => {
+  stopRequested = true;
+  queuedMessages = [];
+  renderQueue();
   chatAbort?.abort();
   await postApi('chat/stop', { sessionId }).catch(() => {});
 });
 $('clearChatBtn').addEventListener('click', async () => {
+  stopRequested = true;
+  queuedMessages = [];
+  renderQueue();
   chatAbort?.abort();
   const prevSession = sessionId;
   await postApi('chat/reset', { sessionId: prevSession }).catch(() => {});
