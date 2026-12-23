@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { escapeAdbInputText, parseAdbDevicesOutput } from '../src/adb.mjs';
-import { sanitizeHistory, trimOldImages } from '../src/chat.mjs';
+import { sanitizeHistory, stripImagesForStorage, trimOldImages } from '../src/chat.mjs';
 import { shouldPlanUpfront } from '../src/gemini.mjs';
 import { renderMarkdown } from '../public/markdown.js';
 
@@ -32,6 +32,17 @@ test('trimOldImages keeps only the newest N images across user and functionRespo
   assert.equal(contents[0].parts[0].inlineData, undefined);
   assert.ok(contents[1].parts[0].functionResponse.parts[0].inlineData);
   assert.ok(contents[2].parts[0].inlineData);
+});
+
+test('stripImagesForStorage removes inlineData blobs while preserving text and tool calls', () => {
+  const contents = [
+    { role: 'user', parts: [{ text: 'hello' }, { inlineData: { mimeType: 'image/jpeg', data: 'abc' } }] },
+    { role: 'user', parts: [{ functionResponse: { name: 'tap', response: { ok: true }, parts: [{ inlineData: { mimeType: 'image/jpeg', data: 'xyz' } }] } }] },
+  ];
+  const stripped = stripImagesForStorage(contents);
+  assert.equal(stripped[0].parts[1].inlineData, undefined);
+  assert.equal(stripped[1].parts[0].functionResponse.parts, undefined);
+  assert.equal(stripped[1].parts[0].functionResponse.response.ok, true);
 });
 
 test('shouldPlanUpfront routes simple vs complex prompts', () => {

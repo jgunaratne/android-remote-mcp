@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   capturePng,
   doKey,
@@ -10,11 +12,58 @@ import {
   getUiSummary,
   pngToJpeg,
 } from './adb.mjs';
-import { FAST_MODEL, THINK_MODEL } from './config.mjs';
+import { FAST_MODEL, ROOT_DIR, THINK_MODEL } from './config.mjs';
 import { askThinker, callGemini, getToolsForMode, shouldPlanUpfront } from './gemini.mjs';
 
-const chatSessions = new Map();
+const SESSIONS_FILE = path.join(ROOT_DIR, '.chat-sessions.json');
 const activeChatControllers = new Map();
+
+export function stripImagesForStorage(contents) {
+  return contents.map((turn) => ({
+    ...turn,
+    parts: (turn.parts || [])
+      .map((part) => {
+        if (part?.inlineData) return { text: '[Earlier screenshot omitted]' };
+        if (Array.isArray(part?.functionResponse?.parts)) {
+          const { parts: _drop, ...restFr } = part.functionResponse;
+          return { ...part, functionResponse: restFr };
+        }
+        return part;
+      }),
+  }));
+}
+
+function loadSessionsFromDisk() {
+  const map = new Map();
+  try {
+    const raw = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    if (raw && typeof raw === 'object') {
+      for (const [id, contents] of Object.entries(raw)) {
+        if (Array.isArray(contents)) map.set(id, contents);
+      }
+    }
+  } catch {
+    // First run or unreadable cache.
+  }
+  return map;
+}
+
+const chatSessions = loadSessionsFromDisk();
+
+function saveSessionsToDisk() {
+  try {
+    const obj = {};
+    for (const [id, contents] of chatSessions.entries()) {
+      // Keep last 40 turns per session on disk without base64 screenshots.
+      obj[id] = stripImagesForStorage(contents.slice(-40));
+    }
+    const tmp = `${SESSIONS_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(obj), { mode: 0o600 });
+    fs.renameSync(tmp, SESSIONS_FILE);
+  } catch {
+    // Best-effort persistence.
+  }
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -74,7 +123,10 @@ export function stopChatSession(sessionId) {
 
 export function resetChatSession(sessionId) {
   stopChatSession(sessionId);
-  if (sessionId) chatSessions.delete(sessionId);
+  if (sessionId) {
+    chatSessions.delete(sessionId);
+    saveSessionsToDisk();
+  }
 }
 
 async function executePhoneTool({ name, args, serial, size, message, latestScreen, sendEvent, signal }) {
@@ -319,6 +371,7 @@ export async function handleChatRequest(req, res, { serial, message, sessionId =
     }
   } finally {
     if (activeChatControllers.get(sessionId) === ac) activeChatControllers.delete(sessionId);
+    saveSessionsToDisk();
     sendEvent({ type: 'done' });
     res.end();
   }

@@ -2,6 +2,9 @@ import { renderMarkdown } from './markdown.js';
 
 const TOKEN_KEY = 'agentd_jtui_token';
 const MAX_STEPS_KEY = 'android_remote_max_steps';
+const SESSION_ID_KEY = 'android_remote_session_id';
+const CHAT_LOG_KEY = 'android_remote_chat_log';
+const MAX_SAVED_LOG_ITEMS = 200;
 const API_BASE = location.pathname.endsWith('/') ? `${location.pathname}api` : `${location.pathname}/api`;
 
 const KEY_MAP = {
@@ -48,7 +51,20 @@ const chatStopBtn = $('chatStopBtn');
 const chatStatus = $('chatStatus');
 const maxStepsInput = $('maxStepsInput');
 
-const sessionId = 'sess-' + Math.random().toString(36).slice(2, 10);
+function loadOrCreateSessionId() {
+  try {
+    const existing = localStorage.getItem(SESSION_ID_KEY);
+    if (existing) return existing;
+    const created = 'sess-' + Math.random().toString(36).slice(2, 10);
+    localStorage.setItem(SESSION_ID_KEY, created);
+    return created;
+  } catch {
+    return 'sess-' + Math.random().toString(36).slice(2, 10);
+  }
+}
+
+let sessionId = loadOrCreateSessionId();
+let savedChatItems = [];
 let bearerToken = '';
 let devices = [];
 let activeDevice = null;
@@ -451,7 +467,13 @@ $('forgetTokenBtn').addEventListener('click', () => {
 
 // --- Chat ---
 
-function appendMsg(cls, text) {
+function saveChatItems() {
+  try {
+    localStorage.setItem(CHAT_LOG_KEY, JSON.stringify(savedChatItems.slice(-MAX_SAVED_LOG_ITEMS)));
+  } catch {}
+}
+
+function renderMsgElement(cls, text) {
   const div = document.createElement('div');
   if (cls === 'assistant' || cls === 'think') {
     div.className = `msg ${cls} md`;
@@ -465,7 +487,7 @@ function appendMsg(cls, text) {
   return div;
 }
 
-function appendToolPill(name, args, model) {
+function renderToolPillElement(name, args, model) {
   const div = document.createElement('div');
   div.className = 'tool-pill';
   const argStr = Object.entries(args || {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ');
@@ -474,6 +496,35 @@ function appendToolPill(name, args, model) {
   chatLog.appendChild(div);
   chatLog.scrollTop = chatLog.scrollHeight;
 }
+
+function appendMsg(cls, text) {
+  savedChatItems.push({ kind: 'msg', cls, text });
+  saveChatItems();
+  return renderMsgElement(cls, text);
+}
+
+function appendToolPill(name, args, model) {
+  savedChatItems.push({ kind: 'tool', name, args, model });
+  saveChatItems();
+  renderToolPillElement(name, args, model);
+}
+
+function restoreChatHistory() {
+  try {
+    const raw = localStorage.getItem(CHAT_LOG_KEY);
+    if (!raw) return;
+    const items = JSON.parse(raw);
+    if (!Array.isArray(items) || items.length === 0) return;
+    savedChatItems = items.slice(-MAX_SAVED_LOG_ITEMS);
+    chatLog.innerHTML = '';
+    for (const item of savedChatItems) {
+      if (item.kind === 'tool') renderToolPillElement(item.name, item.args, item.model);
+      else if (item.kind === 'msg') renderMsgElement(item.cls, item.text);
+    }
+  } catch {}
+}
+
+restoreChatHistory();
 
 document.querySelectorAll('#modeBar button').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -583,7 +634,14 @@ chatStopBtn.addEventListener('click', async () => {
 });
 $('clearChatBtn').addEventListener('click', async () => {
   chatAbort?.abort();
-  await postApi('chat/reset', { sessionId }).catch(() => {});
+  const prevSession = sessionId;
+  await postApi('chat/reset', { sessionId: prevSession }).catch(() => {});
+  savedChatItems = [];
+  sessionId = 'sess-' + Math.random().toString(36).slice(2, 10);
+  try {
+    localStorage.removeItem(CHAT_LOG_KEY);
+    localStorage.setItem(SESSION_ID_KEY, sessionId);
+  } catch {}
   chatLog.innerHTML = '<div class="msg assistant md"><p>Chat cleared. What should I do on the phone?</p></div>';
 });
 document.querySelectorAll('.chip').forEach((c) => c.addEventListener('click', () => sendChat(c.dataset.prompt)));
