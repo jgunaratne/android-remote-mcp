@@ -32,6 +32,7 @@ export function loadGeminiApiKey() {
   const home = process.env.HOME || '';
   const candidates = [
     path.join(ROOT_DIR, '.env'),
+    path.resolve(ROOT_DIR, '../jtui/.env'),
     path.join(home, 'git/jtui/.env'),
     path.join(home, '.env'),
   ];
